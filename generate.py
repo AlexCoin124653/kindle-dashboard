@@ -1,143 +1,187 @@
-import math
+import datetime
 import os
-from datetime import datetime
-from zoneinfo import ZoneInfo
-import requests
+import urllib.parse
+import urllib.request
+import json
 from PIL import Image, ImageDraw, ImageFont
 
 WIDTH, HEIGHT = 600, 800
-TZ = ZoneInfo("Europe/Paris")
+LAT, LON = 49.042, 2.008  # Courdimanche, France
+CITY_LABEL = "COURDIMANCHE"
+OUTPUT_PATH = os.path.join("docs", "dashboard.png")
 
-# Courdimanche, France
-LAT, LON = 49.038, 1.995
+WMO_LABELS_FR = {
+    0: "Ciel clair",
+    1: "Peu nuageux",
+    2: "Partiellement nuageux",
+    3: "Couvert",
+    45: "Brouillard",
+    48: "Brouillard givrant",
+    51: "Bruine légère",
+    53: "Bruine modérée",
+    55: "Bruine dense",
+    56: "Bruine verglaçante",
+    57: "Bruine verglaçante forte",
+    61: "Pluie faible",
+    63: "Pluie modérée",
+    65: "Pluie forte",
+    66: "Pluie verglaçante",
+    67: "Pluie verglaçante forte",
+    71: "Neige faible",
+    73: "Neige modérée",
+    75: "Neige forte",
+    77: "Grains de neige",
+    80: "Averses faibles",
+    81: "Averses modérées",
+    82: "Averses fortes",
+    85: "Averses de neige",
+    86: "Averses de neige fortes",
+    95: "Orage",
+    96: "Orage et grêle",
+    99: "Orage et grêle forte",
+}
+
+DAYS_FR = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"]
 
 
-def load_font(size, bold=False):
-    path = (
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+def load_font(size: int, bold: bool = False) -> ImageFont.ImageFont:
+    candidates = (
+        [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        ]
         if bold
-        else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+        else [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        ]
     )
-    if os.path.exists(path):
-        return ImageFont.truetype(path, size)
+    for path in candidates:
+        if os.path.exists(path):
+            return ImageFont.truetype(path, size=size)
     return ImageFont.load_default()
 
 
-def weather_label(code):
-    mapping = {
-        0: "Clair",
-        1: "Peu nuageux",
-        2: "Nuageux",
-        3: "Couvert",
-        45: "Brouillard",
-        48: "Givre",
-        51: "Bruine",
-        53: "Bruine",
-        55: "Bruine forte",
-        61: "Pluie faible",
-        63: "Pluie",
-        65: "Pluie forte",
-        71: "Neige",
-        73: "Neige",
-        75: "Neige forte",
-        80: "Averses",
-        81: "Averses",
-        82: "Averses fortes",
-        95: "Orage",
+def fetch_weather() -> dict:
+    params = {
+        "latitude": LAT,
+        "longitude": LON,
+        "timezone": "Europe/Paris",
+        "current": "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m",
+        "hourly": "temperature_2m,precipitation_probability,weather_code",
+        "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+        "forecast_days": 4,
     }
-    return mapping.get(code, f"Code {code}")
+    url = "https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode(params)
+    req = urllib.request.Request(url, headers={"User-Agent": "kindle-dashboard/1.0"})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return json.loads(resp.read().decode("utf-8"))
 
 
-def draw_weather_icon(draw, x, y, size, code):
-    if code in (0, 1):
-        r = size // 3
-        cx, cy = x + size // 2, y + size // 2
-        draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=0)
+def icon_kind(code: int) -> str:
+    if code == 0:
+        return "sun"
+    if code in (1, 2):
+        return "partly"
+    if code in (3, 45, 48):
+        return "cloud"
+    if code in (71, 73, 75, 77, 85, 86):
+        return "snow"
+    if code in (95, 96, 99):
+        return "storm"
+    return "rain"
+
+
+def draw_weather_icon(draw: ImageDraw.ImageDraw, cx: int, cy: int, size: int, code: int) -> None:
+    kind = icon_kind(code)
+    r = size // 4
+
+    if kind == "sun":
+        draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=0)
         for i in range(8):
-            ang = i * math.pi / 4
-            x1 = cx + math.cos(ang) * (r + 4)
-            y1 = cy + math.sin(ang) * (r + 4)
-            x2 = cx + math.cos(ang) * (r + 11)
-            y2 = cy + math.sin(ang) * (r + 11)
-            draw.line([x1, y1, x2, y2], fill=0, width=3)
+            angle = i * 45
+            import math
+            rad = math.radians(angle)
+            x1 = cx + math.cos(rad) * (r + 4)
+            y1 = cy + math.sin(rad) * (r + 4)
+            x2 = cx + math.cos(rad) * (r + 11)
+            y2 = cy + math.sin(rad) * (r + 11)
+            draw.line((x1, y1, x2, y2), fill=0, width=3)
         return
 
-    draw.ellipse([x + 6, y + size // 2 - 4, x + size - 14, y + size - 4], fill=255, outline=0, width=3)
-    draw.ellipse([x + size // 3, y + 8, x + size - 6, y + size - 10], fill=255, outline=0, width=3)
-    draw.rectangle([x + 14, y + size // 2 + 2, x + size - 10, y + size - 4], fill=255)
-    draw.line([x + 14, y + size - 4, x + size - 10, y + size - 4], fill=0, width=3)
+    if kind == "partly":
+        draw.ellipse((cx + r // 2 - 4, cy - r - 4, cx + r + 12, cy + 8), outline=0, width=3)
 
-    if code in (51, 53, 55, 61, 63, 65, 80, 81, 82):
-        for rx in (x + 14, x + 26, x + 38):
-            if rx < x + size - 4:
-                draw.line([rx, y + size + 2, rx - 4, y + size + 12], fill=0, width=2)
+    # Nuage blanc avec contour noir net
+    cloud_box = (cx - r - 8, cy - 4, cx + r + 8, cy + r + 6)
+    draw.rounded_rectangle(cloud_box, radius=10, fill=255, outline=0, width=3)
+    draw.ellipse((cx - r - 2, cy - r - 4, cx + 4, cy + r - 2), fill=255, outline=0, width=3)
+    draw.ellipse((cx - 4, cy - r + 2, cx + r + 2, cy + r), fill=255, outline=0, width=3)
+    draw.rectangle((cx - r - 5, cy, cx + r + 5, cy + r + 4), fill=255)
+    draw.line((cx - r - 7, cy + r + 6, cx + r + 7, cy + r + 6), fill=0, width=3)
 
-    if code >= 95:
-        bx = x + size // 2
-        by = y + size
-        draw.polygon([(bx + 4, by), (bx - 6, by + 10), (bx + 2, by + 10), (bx - 4, by + 20)], fill=0)
+    if kind in ("rain", "storm"):
+        base_y = cy + r + 12
+        for dx in (-12, 0, 12):
+            draw.line((cx + dx + 3, base_y, cx + dx - 3, base_y + 10), fill=0, width=3)
+    elif kind == "snow":
+        base_y = cy + r + 14
+        for dx in (-12, 0, 12):
+            draw.ellipse((cx + dx - 3, base_y - 3, cx + dx + 3, base_y + 3), fill=0)
 
-    if code in (45, 48):
-        for ry in (y + size + 3, y + size + 9):
-            draw.line([x + 6, ry, x + size - 6, ry], fill=0, width=2)
-
-
-def fetch_weather():
-    url = (
-        "https://api.open-meteo.com/v1/forecast"
-        f"?latitude={LAT}&longitude={LON}"
-        "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m"
-        "&hourly=temperature_2m,precipitation_probability,weather_code"
-        "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
-        "&timezone=Europe%2FParis&forecast_days=4"
-    )
-    r = requests.get(url, timeout=20)
-    r.raise_for_status()
-    return r.json()
+    if kind == "storm":
+        pts = [(cx + 2, cy + r + 8), (cx - 6, cy + r + 18), (cx + 2, cy + r + 18), (cx - 5, cy + r + 28)]
+        draw.line(pts, fill=0, width=3)
 
 
-def main():
-    now = datetime.now(TZ)
-    data = fetch_weather()
-    cur = data["current"]
-    hourly = data["hourly"]
-    daily = data["daily"]
-
-    img = Image.new("L", (WIDTH, HEIGHT), 255)
+def build_dashboard(data: dict) -> Image.Image:
+    img = Image.new("L", (WIDTH, HEIGHT), color=255)
     draw = ImageDraw.Draw(img)
 
-    f_small = load_font(18)
-    f_med = load_font(22, bold=True)
-    f_title = load_font(26, bold=True)
-    f_temp = load_font(92, bold=True)
+    font_header = load_font(20, bold=True)
+    font_temp = load_font(86, bold=True)
+    font_cond = load_font(26, bold=True)
+    font_meta = load_font(18, bold=False)
+    font_sec = load_font(20, bold=True)
+    font_hour = load_font(17, bold=False)
+    font_htemp = load_font(22, bold=True)
+    font_pop = load_font(16, bold=False)
+    font_day = load_font(22, bold=True)
+    font_dmeta = load_font(18, bold=False)
 
-    # Bandeau haut sans bordure externe
-    draw.rectangle([0, 0, WIDTH, 56], fill=0)
-    draw.text((20, 15), "COURDIMANCHE", fill=255, font=f_med)
-    draw.text((335, 17), now.strftime("%d/%m  %H:%M"), fill=255, font=f_small)
+    now = datetime.datetime.now()
+    current = data["current"]
+    temp_now = round(current["temperature_2m"])
+    feels_now = round(current["apparent_temperature"])
+    hum_now = round(current["relative_humidity_2m"])
+    wind_now = round(current["wind_speed_10m"])
+    code_now = int(current["weather_code"])
+    label_now = WMO_LABELS_FR.get(code_now, f"Code {code_now}")
 
-    # Météo actuelle
-    temp = round(cur["temperature_2m"])
-    feels = round(cur["apparent_temperature"])
-    hum = round(cur["relative_humidity_2m"])
-    wind = round(cur["wind_speed_10m"])
-    code = cur["weather_code"]
-    cond = weather_label(code)
+    # Bandeau supérieur noir
+    draw.rectangle((0, 0, WIDTH, 58), fill=0)
+    draw.text((24, 18), CITY_LABEL, fill=255, font=font_header)
+    stamp = now.strftime("%d/%m %H:%M")
+    stamp_w = draw.textbbox((0, 0), stamp, font=font_header)[2]
+    draw.text((WIDTH - 24 - stamp_w, 18), stamp, fill=255, font=font_header)
 
-    draw.text((22, 82), f"{temp}°", fill=0, font=f_temp)
-    draw_weather_icon(draw, 480, 86, 86, code)
-    draw.text((210, 96), cond, fill=0, font=f_title)
-    draw.text((210, 140), f"Ressenti {feels}°  |  Hum {hum}%", fill=60, font=f_small)
-    draw.text((210, 174), f"Vent {wind} km/h", fill=60, font=f_small)
+    # Bloc météo actuelle
+    draw.text((24, 92), f"{temp_now}°", fill=0, font=font_temp)
+    draw.text((190, 102), label_now, fill=0, font=font_cond)
+    draw.text((190, 142), f"Ressenti {feels_now}°  |  Hum {hum_now}%", fill=0, font=font_meta)
+    draw.text((190, 172), f"Vent {wind_now} km/h", fill=0, font=font_meta)
+    draw_weather_icon(draw, 515, 136, 76, code_now)
 
-    draw.line([16, 232, WIDTH - 16, 232], fill=0, width=3)
+    draw.line((24, 232, WIDTH - 24, 232), fill=0, width=3)
 
-    # Prochaines heures
-    draw.text((20, 250), "PROCHAINES HEURES", fill=0, font=f_med)
+    # Section Prochaines heures
+    draw.text((24, 256), "PROCHAINES HEURES", fill=0, font=font_sec)
+
+    hourly = data["hourly"]
     times = hourly["time"]
     temps = hourly["temperature_2m"]
-    probs = hourly["precipitation_probability"]
-    hcodes = hourly["weather_code"]
+    pops = hourly["precipitation_probability"]
+    codes = hourly["weather_code"]
 
     now_iso = now.strftime("%Y-%m-%dT%H:00")
     start_idx = 0
@@ -146,38 +190,65 @@ def main():
             start_idx = i
             break
 
-    col_w = (WIDTH - 40) // 6
-    for idx in range(6):
-        i = start_idx + idx * 2
-        if i >= len(times):
+    slots = []
+    for offset in range(0, 12, 2):
+        idx = min(start_idx + offset, len(times) - 1)
+        slots.append((times[idx][11:16], round(temps[idx]), round(pops[idx]), int(codes[idx])))
+
+    col_w = (WIDTH - 48) / len(slots)
+    for i, (hhmm, t_val, pop_val, c_val) in enumerate(slots):
+        cx = int(24 + (i + 0.5) * col_w)
+        hw = draw.textbbox((0, 0), hhmm, font=font_hour)[2]
+        draw.text((cx - hw // 2, 296), hhmm, fill=0, font=font_hour)
+
+        # Icône un peu plus compacte + espace clair avant la température
+        draw_weather_icon(draw, cx, 354, 48, c_val)
+
+        t_str = f"{t_val}°"
+        tw = draw.textbbox((0, 0), t_str, font=font_htemp)[2]
+        draw.text((cx - tw // 2, 408), t_str, fill=0, font=font_htemp)
+
+        p_str = f"{pop_val}%"
+        pw = draw.textbbox((0, 0), p_str, font=font_pop)[2]
+        draw.text((cx - pw // 2, 438), p_str, fill=0, font=font_pop)
+
+    draw.line((24, 482, WIDTH - 24, 482), fill=0, width=3)
+
+    # Section Prochains jours
+    draw.text((24, 506), "PROCHAINS JOURS", fill=0, font=font_sec)
+
+    daily = data["daily"]
+    card_top = 544
+    card_h = 74
+    gap = 10
+
+    for i in range(1, 4):
+        if i >= len(daily["time"]):
             break
-        x = 20 + idx * col_w
-        draw.text((x + 6, 290), times[i][11:16], fill=70, font=f_small)
-        draw_weather_icon(draw, x + 8, 316, 36, hcodes[i])
-        draw.text((x + 12, 362), f"{round(temps[i])}°", fill=0, font=f_med)
-        draw.text((x + 14, 392), f"{probs[i]}%", fill=90, font=f_small)
+        y0 = card_top + (i - 1) * (card_h + gap)
+        y1 = y0 + card_h
+        draw.rectangle((24, y0, WIDTH - 24, y1), outline=0, width=2, fill=255)
 
-    draw.line([16, 430, WIDTH - 16, 430], fill=0, width=3)
+        dt = datetime.date.fromisoformat(daily["time"][i])
+        day_label = f"{DAYS_FR[dt.weekday()]} {dt.strftime('%d/%m')}"
+        d_code = int(daily["weather_code"][i])
+        d_label = WMO_LABELS_FR.get(d_code, f"Code {d_code}")
+        tmin = round(daily["temperature_2m_min"][i])
+        tmax = round(daily["temperature_2m_max"][i])
+        pmax = round(daily["precipitation_probability_max"][i])
 
-    # Prévisions 3 jours
-    draw.text((20, 448), "PROCHAINS JOURS", fill=0, font=f_med)
-    y = 492
-    for d in range(1, 4):
-        dt = datetime.fromisoformat(daily["time"][d])
-        tmin = round(daily["temperature_2m_min"][d])
-        tmax = round(daily["temperature_2m_max"][d])
-        pop = daily["precipitation_probability_max"][d]
-        dcode = daily["weather_code"][d]
-        lbl = weather_label(dcode)
+        draw_weather_icon(draw, 64, y0 + card_h // 2 - 4, 46, d_code)
+        draw.text((108, y0 + 10), f"{day_label}  —  {d_label}", fill=0, font=font_day)
+        draw.text((108, y0 + 42), f"Min {tmin}° / Max {tmax}°  —  Pluie max {pmax}%", fill=0, font=font_dmeta)
 
-        draw.rectangle([20, y, WIDTH - 20, y + 86], outline=0, width=2)
-        draw_weather_icon(draw, 32, y + 14, 46, dcode)
-        draw.text((96, y + 12), f"{dt.strftime('%a %d/%m').capitalize()}  —  {lbl}", fill=0, font=f_med)
-        draw.text((96, y + 48), f"Min {tmin}°  /  Max {tmax}°  —  Pluie max {pop}%", fill=60, font=f_small)
-        y += 98
+    return img
 
-    os.makedirs("docs", exist_ok=True)
-    img.save(os.path.join("docs", "dashboard.png"), format="PNG", optimize=True)
+
+def main() -> None:
+    os.makedirs(os.path.dirname(OUTPUT_PATH), exist_ok=True)
+    data = fetch_weather()
+    img = build_dashboard(data)
+    img.save(OUTPUT_PATH, format="PNG", optimize=True)
 
 
 if __name__ == "__main__":
